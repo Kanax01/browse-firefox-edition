@@ -13,7 +13,7 @@ A practical guide for agents that need to read, write, format, and verify Google
 2. Programmatic DOM insertion (`execCommand`, synthetic `beforeinput`/`input`/`paste`) is ignored. The hidden `.docs-texteventtarget-iframe` may accept text but Docs does not commit it.
 3. `page eval` fails on Docs with `call to eval() blocked by CSP`. Do not build a Docs workflow around in-page JavaScript.
 4. Use **trusted input**: CDP/WebDriver keyboard APIs when available, or OS-level input (`xdotool` on X11, `ydotool`/`wtype` on Wayland) for the Firefox-native extension driver.
-5. For anything longer than a sentence, put the text on the clipboard and press **Ctrl+V**. Do not use `xdotool type` for multi-paragraph text: newlines may be dropped and fast typing can garble line ends.
+5. **Type the text, keystroke by keystroke.** The user wants typed text, not a paste: type paragraph by paragraph at a human pace, `Enter` between paragraphs, and pace with sleeps when the document reflows. Pasting is only for text the user explicitly asked to move across.
 6. Verify by selecting all, copying, and comparing the clipboard to the source file. A screenshot alone is not proof of character-perfect content.
 7. Keep the source text in a file on disk. A single mis-aimed click followed by Ctrl+A and typing can replace the whole document.
 8. Reach every command and every settings dialog through the **Alt+/ command palette**; open dialogs read back through `page read`. Verify the palette is open before any Ctrl+A or typing: when it is not, Ctrl+A + typing replaces the whole document (see [Settings, dialogs and the command palette](#settings-dialogs-and-the-command-palette)).
@@ -27,7 +27,7 @@ Docs renders the page into canvas tiles (`document.querySelectorAll('.kix-canvas
 Consequences:
 - Never try to read or edit the document through the DOM.
 - To read document text, use Ctrl+A, Ctrl+C, and read the system clipboard.
-- To change document text, use trusted keyboard input or a trusted paste.
+- To change document text, use trusted keyboard input — type it at a human pace; paste only when the user asks for a paste.
 
 ### The hidden text-event iframe
 Docs listens for native typing through a hidden iframe:
@@ -87,11 +87,13 @@ Browser-level shortcuts can win when focus is not inside the editor:
 | Playwright `page.keyboard.type` / `insertText` over CDP | Yes | Yes | Best option for Chromium. Produces native input events. |
 | WebDriver `sendKeys` / BiDi `input.performActions` | Yes | Yes | Best option for stock Firefox via WebDriver. |
 | OS-level input (`xdotool type`, `ydotool`, `wtype`) | Yes | Yes | Works with the Firefox-native extension driver. X11 for `xdotool`; Wayland needs `ydotool`/`wtype`. |
-| Clipboard + browser Ctrl+V | Yes | Yes | Most reliable for long, multi-paragraph text. |
+| Clipboard + browser Ctrl+V | Yes | Yes | Works, but not the default: paste only when the user asks for a paste. |
 | `execCommand('insertText')` in the page | No | **No** | May modify the hidden iframe, never the document. |
 | Synthetic `beforeinput` / `input` / `paste` events | No | **No** | Ignored by Docs. |
 | Setting `textContent` / `innerHTML` | No | **No** | Canvas has no editable DOM text. |
 | `page eval` / `Runtime.evaluate` | — | **No** | Blocked by CSP on Docs. |
+| `page type` / `execCommand` inside `.docs-texteventtarget-iframe` | No | **No** | Reports `inserted: true`; the document stays blank. |
+| `page click` / `page press` (synthetic DOM events, works unfocused) | No | Menus yes, text **no** | Chrome and dialogs respond; canvas text does not. |
 
 Rule of thumb: if the input path does not go through the browser's native event pipeline or the OS input stack, Docs will ignore it.
 
@@ -184,9 +186,24 @@ Then take a screenshot. Do not assume the clear worked. If a menu is open or foc
 
 ### 7. Enter text
 
-#### Long text and multiple paragraphs: paste
-This is the recommended path.
+#### Long text: type it, paragraph by paragraph
+This is the default. A 359-word, two-page report was built this way: typed line by line with real keystrokes, not pasted.
 
+```sh
+tw() { xdotool type --clearmodifiers --delay 20 -- "$1"; sleep 0.4; }
+tw "Global Warming: The Evidence"
+xdotool key --clearmodifiers Return; sleep 0.5
+tw "The planet has warmed by about 1.1 C since pre-industrial times."
+xdotool key --clearmodifiers Return; sleep 0.5
+tw "Most of that warming is attributable to human emissions."
+```
+
+- One paragraph per `tw` call, `Enter` between them, ~0.4 s after each: this is the pacing that keeps Docs from garbling reflowed line ends while it paints on canvas.
+- Do not paste a whole essay and call it typed — say what actually happened. If the user asked to type the draft, the draft is typed.
+- Long text is fine this way; it is slower (a few hundred words takes a couple of minutes), which is the cost of text the user can trust and Docs treats as normal typing.
+- Verify with a screenshot and with the copy-back check in step 9.
+
+#### Paste: only when the user asks for one
 ```sh
 xclip -selection clipboard /tmp/essay.txt
 sleep 0.5
@@ -194,24 +211,45 @@ xdotool key --clearmodifiers ctrl+v
 sleep 3
 ```
 
-Notes:
 - Put the exact text in the file first. Plain-text newlines become paragraph breaks in Docs.
 - `xclip` may stay running to serve the clipboard selection; that is normal.
-- Paste is fast and preserves every character, unlike per-character typing.
-- Verify with a screenshot and with the copy-back check in step 9.
+- Legitimate uses: moving text that already exists elsewhere at the user's request, or re-pasting a block you have just verified.
 
-#### Short text: type
-```sh
-xdotool type --clearmodifiers --delay 20 -- "Hello from automation"
-```
-
-Limitations observed:
-- Newlines were not reliably converted to paragraph breaks; all paragraphs merged in one test.
-- Typing hundreds of words quickly can cause Docs to render overlapping or garbled line ends while it reflows. A fresh screenshot may still show the overlap.
-- Use typing only for short labels, titles, or test strings. Use paste for anything substantial.
+#### Pacing and what goes wrong when you rush it
+- Newlines merged in one test: they are dropped when typing runs ahead of the editor. Pace with `Enter` + a short sleep per paragraph rather than embedding `\n`.
+- Typing hundreds of words with no delay can cause Docs to render overlapping or garbled line ends while it reflows; a fresh screenshot may still show the overlap. `--delay 20` and per-paragraph sleeps avoid it.
+- Neither of these is a reason to fall back to paste by default: they are reasons to slow the typing down.
 
 #### Character set and keyboard layout
-`xdotool type` follows the active XKB layout. On a non-US layout, characters such as quotes, braces, and punctuation may differ. Prefer paste for text containing symbols, accents, or non-ASCII characters.
+`xdotool type` follows the active XKB layout. On a non-US layout, characters such as quotes, braces, and punctuation may differ. Type the text the layout produces and check it back, or switch layout for that text; paste only when the user asks for a paste.
+
+### Seeing the page without screenshots
+
+Three reads, each answering a different question:
+
+| Command | Answers |
+|---|---|
+| `page read` | Page text: menu labels, open-dialog contents, status lines (`Saved to Drive`, `Last edit was 10 minutes ago`). |
+| `page read --html` | The raw DOM (~200 KB on this editor) when you need to `grep aria-label` or check an attribute. |
+| `page snapshot [--limit N] [--json]` | Only the actionable elements: `role  x,y  wxh  name`, with `disabled` / `editable` / `input=range` flags. |
+
+The same read is the MCP tool **`page_snapshot`** (`tabId`, `limit`), so an MCP agent gets it without the CLI.
+
+`page snapshot` is what `page click --text` consumes — its `name` column *is* the accessible name the click matcher uses, so the loop is snapshot → pick a name → click it, with no screenshot in between. On the editor it lists the toolbar and menus (`Bold (Ctrl+B)`, `Font size list. 12 selected.`, `Search the menus (Alt+/)`, `Rename`, `Share`) and the document body not at all: the canvas has no DOM nodes, which is exactly why text still comes from copy-back.
+
+### Focus-free input: what works, and what doesn't
+
+The Firefox driver can send synthetic input into a tab no matter which window has focus (`page click --x/--y/--selector/--text`, `page press <keys>`). Verified against this document:
+
+| Action | Result |
+|---|---|
+| `page click --x <x> --y <y>` on the page body | Caret placed. The hit is a canvas `div`, and the page reports the mousedown as `defaultPrevented`, i.e. Docs consumed it. |
+| `page click --text "File"` / `"Edit"` / `"Move to trash"` | Real menu items clicked by accessibility label. Menus open, and File → Move to trash actually deleted a document — the browser was never focused. |
+| `page press "Ctrl+End"`, `"Enter"`, `"Ctrl+V"` | The keys reach `.docs-texteventtarget-iframe` (`target: iframe`) but report `handledInPage: false`, and nothing changes. |
+| `page type --text "…"` | **Reports `inserted: true` and writes nothing.** The docs-iframe path changes the hidden iframe's own text, never the document. |
+| Edit → Paste chosen from the menu by label | Nothing pasted: Docs needs a real user activation to read the clipboard. |
+
+Consequence: **structure and chrome can be driven while the user is elsewhere, but text cannot be typed into the canvas without focus.** Do not read `inserted: true` (or `ok: true`) from `page type` as proof the document changed — screenshot it. For text, use real keystrokes (step 7) with the window focused, or ask the user to bring it to the front for that part.
 
 ### 8. Format the document
 Select the heading line and apply formatting while the editor has focus:

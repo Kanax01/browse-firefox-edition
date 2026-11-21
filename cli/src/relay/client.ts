@@ -125,13 +125,21 @@ export class RelayConfigInvalid extends Schema.TaggedError<RelayConfigInvalid>()
 export type RelayClientError = RelayUnreachable | RelayRejected | RelayDecodeFailed | RelayEncodeFailed | RelayTimedOut
 
 export type PageDriveRequest = {
-  readonly action: "navigate" | "read" | "screenshot" | "eval" | "type" | "focus"
+  readonly action: "navigate" | "read" | "screenshot" | "eval" | "type" | "focus" | "click" | "press" | "snapshot"
   readonly url?: string
   readonly tabId?: number
   readonly html?: boolean
   readonly expression?: string
   readonly awaitPromise?: boolean
   readonly text?: string
+  /** click: viewport point, CSS selector, or accessible name / visible text of what to click. */
+  readonly x?: number
+  readonly y?: number
+  readonly selector?: string
+  /** press: a key or chord, `Enter`, `Escape`, `Ctrl+M`, `Shift+ArrowDown`. */
+  readonly keys?: string
+  /** snapshot: how many elements to list. */
+  readonly limit?: number
 }
 
 export interface Interface {
@@ -160,6 +168,8 @@ export interface Interface {
   readonly recordingCancel: (target: RecordingTargetRequest) => Effect.Effect<RecordingCancelResponse, RelayClientError>
   /** With `sessions`, `idleMinutes` applies only to those sessions' tabs; other tabs also wait for the user's setting. */
   readonly tabsCleanup: (idleMinutes?: number, sessions?: readonly string[]) => Effect.Effect<TabsCleanupResponse, RelayClientError>
+  /** Reloads the connected extension (a temporary/unpacked build picks up the folder's new code). */
+  readonly extensionReload: () => Effect.Effect<{ readonly reloaded: boolean }, RelayClientError>
   /** Drives a page natively through the extension: navigate, read its content, or capture a screenshot. */
   readonly pageDrive: (request: PageDriveRequest) => Effect.Effect<PageDriveResponse, RelayClientError>
   /** The user's settings (the extension's options page), with env overrides. */
@@ -541,6 +551,8 @@ export const make = Effect.fn("RelayClient.make")(function* (options?: {
     tabsCleanup: (idleMinutes, sessions) =>
       postJson("/tabs/cleanup", { ...(idleMinutes === undefined ? {} : { idleMinutes }), ...(sessions ? { sessions } : {}) }, TabsCleanupResponse),
     pageDrive: (request) => postJson("/page", { ...request }, PageDriveResponse),
+    extensionReload: () =>
+      postJson("/extension/reload", {}, Schema.Struct({})).pipe(Effect.map(() => ({ reloaded: true }))),
     settingsGet: getJson("/settings", SettingsGetResponse),
     settingsSet: (changes) => postJson("/settings", { set: changes }, SettingsSetResponse),
   })

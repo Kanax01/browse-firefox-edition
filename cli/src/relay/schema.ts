@@ -540,6 +540,31 @@ export const PageDriveResponse = Schema.Struct({
 })
 export type PageDriveResponse = typeof PageDriveResponse.Type
 
+/** One actionable element from a page snapshot (the Firefox driver's page.snapshot). */
+export const PageSnapshotElement = Schema.Struct({
+  tag: Schema.String,
+  role: Schema.optionalKey(Schema.String),
+  name: Schema.String,
+  x: Schema.Number,
+  y: Schema.Number,
+  w: Schema.Number,
+  h: Schema.Number,
+  disabled: Schema.optionalKey(Schema.Boolean),
+  editable: Schema.optionalKey(Schema.Boolean),
+  input: Schema.optionalKey(Schema.String),
+  value: Schema.optionalKey(Schema.String),
+})
+export type PageSnapshotElement = typeof PageSnapshotElement.Type
+
+export const PageSnapshotResponse = Schema.Struct({
+  url: Schema.optionalKey(Schema.String),
+  title: Schema.optionalKey(Schema.String),
+  viewport: Schema.optionalKey(Schema.Struct({ width: Schema.Number, height: Schema.Number })),
+  shown: Schema.optionalKey(Schema.Number),
+  elements: Schema.optionalKey(Schema.Array(PageSnapshotElement)),
+})
+export type PageSnapshotResponse = typeof PageSnapshotResponse.Type
+
 /** A user setting as the settings tool reports it (user-settings.ts). */
 const SettingValue = Schema.Union([Schema.String, Schema.Number])
 const SettingReport = Schema.Struct({

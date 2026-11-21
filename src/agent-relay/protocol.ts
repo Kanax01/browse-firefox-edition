@@ -63,6 +63,9 @@ const commandMethods = [
   "page.read",
   "page.screenshot",
   "page.insertText",
+  "page.click",
+  "page.press",
+  "page.snapshot",
 ] as const
 
 export type ExtensionCommand = {

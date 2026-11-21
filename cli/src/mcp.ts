@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url"
 import "./mcp/browser.ts"
 import "./mcp/execute.ts"
 import "./mcp/network.ts"
+import "./mcp/page.ts"
 import "./mcp/recording.ts"
 import "./mcp/session.ts"
 import {

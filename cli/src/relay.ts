@@ -870,6 +870,32 @@ const makeRelay = Effect.fnUntraced(function* (options: {
           Effect.map((result) => ({ result })),
         )
       }
+      if (action === "snapshot") {
+        const limit = typeof request.limit === "number" ? request.limit : undefined
+        return sendToExtension({ method: "page.snapshot", params: { ...target, ...(limit === undefined ? {} : { limit }) } }).pipe(
+          Effect.map((result) => ({ result })),
+        )
+      }
+      if (action === "press") {
+        const keys = typeof request.keys === "string" ? request.keys : undefined
+        if (keys === undefined) return Effect.fail(new Error("The page action press needs keys"))
+        return sendToExtension({ method: "page.press", params: { ...target, keys } }).pipe(
+          Effect.map((result) => ({ result })),
+        )
+      }
+      if (action === "click") {
+        const point = {
+          ...(typeof request.x === "number" ? { x: request.x } : {}),
+          ...(typeof request.y === "number" ? { y: request.y } : {}),
+          ...(typeof request.selector === "string" ? { selector: request.selector } : {}),
+          ...(typeof request.text === "string" ? { text: request.text } : {}),
+        }
+        if (Object.keys(point).length === 0)
+          return Effect.fail(new Error("The page action click needs x and y, a selector, or text"))
+        return sendToExtension({ method: "page.click", params: { ...target, ...point } }).pipe(
+          Effect.map((result) => ({ result })),
+        )
+      }
       if (action === "lend") {
         if (tabId === undefined) return Effect.fail(new Error("The page action lend needs a tabId"))
         return Effect.gen(function* () {

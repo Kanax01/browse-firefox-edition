@@ -167,6 +167,29 @@ export function createRelayCommands(deps: {
         TabCleanup.touch(target.id)
         return FirefoxCdp.pageInsertText(target.id, string(params, "text"))
       }
+      case "page.click": {
+        const target = await FirefoxCdp.targetTab(params?.tabId)
+        TabCleanup.touch(target.id)
+        const at = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined)
+        const label = (value: unknown) => (typeof value === "string" && value.length > 0 ? value : undefined)
+        return FirefoxCdp.pageClick(target.id, {
+          ...(at(params?.x) === undefined ? {} : { x: at(params?.x) }),
+          ...(at(params?.y) === undefined ? {} : { y: at(params?.y) }),
+          ...(label(params?.selector) === undefined ? {} : { selector: label(params?.selector) }),
+          ...(label(params?.text) === undefined ? {} : { text: label(params?.text) }),
+        })
+      }
+      case "page.press": {
+        const target = await FirefoxCdp.targetTab(params?.tabId)
+        TabCleanup.touch(target.id)
+        return FirefoxCdp.pagePress(target.id, string(params, "keys"))
+      }
+      case "page.snapshot": {
+        const target = await FirefoxCdp.targetTab(params?.tabId)
+        TabCleanup.touch(target.id)
+        const limit = typeof params?.limit === "number" && params.limit > 0 ? Math.min(params.limit, 400) : 120
+        return FirefoxCdp.pageSnapshot(target.id, limit)
+      }
       case "tabs.create": {
         // In the background of the user's window (or the agents' own unfocused window, by setting), never in front
         // of the user's tabs.

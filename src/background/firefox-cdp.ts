@@ -220,6 +220,243 @@ export async function pageInsertText(tabId: number, value: string): Promise<Json
   return (injection?.result ?? { ok: false, via: "none", error: "The page returned no result" }) as JsonObject
 }
 
+/**
+ * Clicks an element in the page: by point, by CSS selector, or by its accessible name / visible text. The click is a
+ * full synthetic sequence (pointer + mouse + click, then HTMLElement.click() as a fallback), dispatched from a script
+ * injected into the tab. Nothing needs the window focused, so an agent can drive a tab while the user works elsewhere —
+ * the user's own pointer is never moved and the tab never has to be in front.
+ */
+export type ClickTarget = { x?: number; y?: number; selector?: string; text?: string }
+
+export async function pageClick(tabId: number, target: ClickTarget): Promise<JsonObject> {
+  const [injection] = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func: (want: ClickTarget) => {
+      type Hit = { tag: string; label?: string; text?: string }
+      const result: {
+        ok: boolean
+        hit?: Hit
+        clicked?: boolean
+        defaultPrevented?: boolean
+        point?: { x: number; y: number }
+        error?: string
+      } = { ok: false }
+      const describe = (element: Element): Hit => {
+        const label = element.getAttribute("aria-label") ?? element.getAttribute("title") ?? undefined
+        const text = (element.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60)
+        return { tag: element.tagName.toLowerCase(), ...(label ? { label } : {}), ...(text ? { text } : {}) }
+      }
+      const name = (element: Element) =>
+        ((element.getAttribute("aria-label") ?? element.textContent ?? "").replace(/\s+/g, " ").trim().toLowerCase())
+      try {
+        let element: Element | null = null
+        if (want.selector) element = document.querySelector(want.selector)
+        if (element === null && want.text) {
+          const wanted = want.text.trim().toLowerCase()
+          const candidates = Array.from(
+            document.querySelectorAll<HTMLElement>(
+              'button,a,[role="button"],[role="tab"],[role="menuitem"],[role="option"],[role="switch"],input,label,[aria-label]',
+            ),
+          ).filter((node) => {
+            const box = node.getBoundingClientRect()
+            return box.width > 0 && box.height > 0
+          })
+          element = candidates.find((node) => name(node) === wanted) ?? candidates.find((node) => name(node).includes(wanted)) ?? null
+        }
+        if (element === null && typeof want.x === "number" && typeof want.y === "number") {
+          element = document.elementFromPoint(want.x, want.y)
+        }
+        if (element === null) {
+          result.error = "Nothing matched that point, selector or label"
+          return result
+        }
+        result.hit = describe(element)
+        element.scrollIntoView({ block: "nearest", inline: "nearest" })
+        const box = element.getBoundingClientRect()
+        const x = typeof want.x === "number" && !want.selector && !want.text ? want.x : box.left + box.width / 2
+        const y = typeof want.y === "number" && !want.selector && !want.text ? want.y : box.top + box.height / 2
+        result.point = { x, y }
+        const view = element.ownerDocument.defaultView ?? window
+        const shared = {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          view,
+          clientX: x,
+          clientY: y,
+          screenX: x,
+          screenY: y,
+          button: 0,
+          detail: 1,
+        }
+        // Canvas editors (Docs, Slides) act on mousedown, plain buttons on click: send the whole sequence.
+        const sequence: Event[] = [
+          new PointerEvent("pointerover", { ...shared, pointerId: 1, pointerType: "mouse", isPrimary: true }),
+          new PointerEvent("pointerdown", { ...shared, pointerId: 1, pointerType: "mouse", isPrimary: true, buttons: 1 }),
+          new MouseEvent("mousedown", { ...shared, buttons: 1 }),
+          new PointerEvent("pointerup", { ...shared, pointerId: 1, pointerType: "mouse", isPrimary: true, buttons: 0 }),
+          new MouseEvent("mouseup", { ...shared, buttons: 0 }),
+        ]
+        let prevented = false
+        for (const event of sequence) {
+          if (!element.dispatchEvent(event)) prevented = true
+        }
+        result.defaultPrevented = prevented
+        if (element instanceof HTMLElement) {
+          element.focus({ preventScroll: true })
+          element.click()
+          result.clicked = true
+        }
+        result.ok = true
+      } catch (error) {
+        result.error = error instanceof Error ? error.message : String(error)
+      }
+      return result
+    },
+    args: [target],
+  })
+  return (injection?.result ?? { ok: false, error: "The page returned no result" }) as JsonObject
+}
+
+/**
+ * Lists the page's actionable elements (buttons, links, fields, anything with a role or an accessible name) with their
+ * labels and viewport boxes, so an agent can find and name what it clicks without a screenshot. Reads the DOM from an
+ * injected script, which page CSP does not block, and works on a tab that is not focused.
+ */
+export async function pageSnapshot(tabId: number, limit: number): Promise<JsonObject> {
+  const [injection] = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func: (max: number) => {
+      const clean = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ").trim()
+      const nameOf = (element: Element) =>
+        clean(element.getAttribute("aria-label")) ||
+        clean(element.getAttribute("placeholder")) ||
+        clean(element.getAttribute("title")) ||
+        clean(element.textContent) ||
+        clean((element as HTMLInputElement).value)
+      const candidates = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          'button, a[href], input, select, textarea, summary, [role], [aria-label], [contenteditable=""], [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
+        ),
+      )
+      const elements: Record<string, unknown>[] = []
+      const seen = new Set<string>()
+      for (const element of candidates) {
+        const box = element.getBoundingClientRect()
+        if (box.width < 2 || box.height < 2) continue
+        if (box.bottom <= 0 || box.right <= 0 || box.top >= innerHeight || box.left >= innerWidth) continue
+        const tag = element.tagName.toLowerCase()
+        const role = element.getAttribute("role") ?? (tag === "button" ? "button" : tag === "a" ? "link" : undefined)
+        const name = nameOf(element).slice(0, 90)
+        if (!name && role === undefined) continue
+        const key = `${role}|${name}|${Math.round(box.left)},${Math.round(box.top)}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        elements.push({
+          tag,
+          ...(role === undefined ? {} : { role }),
+          name,
+          x: Math.round(box.left),
+          y: Math.round(box.top),
+          w: Math.round(box.width),
+          h: Math.round(box.height),
+          ...(element.hasAttribute("disabled") || (element as HTMLButtonElement).disabled ? { disabled: true } : {}),
+          ...(element.isContentEditable ? { editable: true } : {}),
+          ...(element instanceof HTMLInputElement
+            ? { input: element.type, ...(element.value ? { value: element.value.slice(0, 40) } : {}) }
+            : {}),
+        })
+        if (elements.length >= max) break
+      }
+      return {
+        url: location.href,
+        title: document.title,
+        viewport: { width: innerWidth, height: innerHeight },
+        shown: elements.length,
+        elements,
+      }
+    },
+    args: [limit],
+  })
+  return (injection?.result ?? { shown: 0, elements: [], error: "The page returned no result" }) as unknown as JsonObject
+}
+
+const KEY_TABLE: Record<string, { key: string; code: string; keyCode: number }> = {
+  enter: { key: "Enter", code: "Enter", keyCode: 13 },
+  return: { key: "Enter", code: "Enter", keyCode: 13 },
+  tab: { key: "Tab", code: "Tab", keyCode: 9 },
+  escape: { key: "Escape", code: "Escape", keyCode: 27 },
+  esc: { key: "Escape", code: "Escape", keyCode: 27 },
+  space: { key: " ", code: "Space", keyCode: 32 },
+  backspace: { key: "Backspace", code: "Backspace", keyCode: 8 },
+  delete: { key: "Delete", code: "Delete", keyCode: 46 },
+  arrowup: { key: "ArrowUp", code: "ArrowUp", keyCode: 38 },
+  arrowdown: { key: "ArrowDown", code: "ArrowDown", keyCode: 40 },
+  arrowleft: { key: "ArrowLeft", code: "ArrowLeft", keyCode: 37 },
+  arrowright: { key: "ArrowRight", code: "ArrowRight", keyCode: 39 },
+  home: { key: "Home", code: "Home", keyCode: 36 },
+  end: { key: "End", code: "End", keyCode: 35 },
+  pageup: { key: "PageUp", code: "PageUp", keyCode: 33 },
+  pagedown: { key: "PageDown", code: "PageDown", keyCode: 34 },
+}
+
+/**
+ * Presses a key or chord (`Enter`, `Escape`, `Ctrl+M`, `Shift+ArrowDown`) by dispatching keydown/keyup into the page.
+ * Like pageClick this needs no focus on the tab or the window. Shortcuts an app handles in JavaScript respond; text
+ * entry into a canvas editor does not, which is what `page type` (pageInsertText) is for.
+ */
+export async function pagePress(tabId: number, keys: string): Promise<JsonObject> {
+  const parts = keys.split("+").map((part) => part.trim()).filter((part) => part.length > 0)
+  const modifiers = { ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }
+  let named = ""
+  for (const part of parts) {
+    const lower = part.toLowerCase()
+    if (lower === "ctrl" || lower === "control") modifiers.ctrlKey = true
+    else if (lower === "meta" || lower === "cmd" || lower === "command") modifiers.metaKey = true
+    else if (lower === "alt" || lower === "option") modifiers.altKey = true
+    else if (lower === "shift") modifiers.shiftKey = true
+    else named = part
+  }
+  const table = KEY_TABLE[named.toLowerCase()]
+  const single = named.length === 1
+  if (!table && !single) return { ok: false, error: `Unknown key: ${named || keys}` }
+  const info = table ?? {
+    key: named,
+    code: /[a-z]/i.test(named) ? `Key${named.toUpperCase()}` : /[0-9]/.test(named) ? `Digit${named}` : "",
+    keyCode: named.toUpperCase().charCodeAt(0),
+  }
+  const key = modifiers.shiftKey && info.key.length === 1 ? info.key.toUpperCase() : info.key
+  const [injection] = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func: (
+      init: { key: string; code: string; keyCode: number } & {
+        ctrlKey: boolean
+        metaKey: boolean
+        altKey: boolean
+        shiftKey: boolean
+      },
+    ) => {
+      const target = (document.activeElement as HTMLElement | null) ?? document.body
+      if (!target) return { ok: false, error: "The page has no body" }
+      const shared = { ...init, which: init.keyCode, bubbles: true, cancelable: true, composed: true }
+      const down = target.dispatchEvent(new KeyboardEvent("keydown", shared))
+      target.dispatchEvent(new KeyboardEvent("keyup", shared))
+      return {
+        ok: true,
+        key: init.key,
+        handledInPage: !down,
+        target: target.tagName.toLowerCase(),
+        active: document.activeElement === target,
+      }
+    },
+    args: [{ ...info, key, ...modifiers }],
+  })
+  return (injection?.result ?? { ok: false, error: "The page returned no result" }) as unknown as JsonObject
+}
+
 type CaptureTab = (tabId: number, options?: { format?: string }) => Promise<string>
 
 const captureTab = () => (chrome.tabs as unknown as { captureTab: CaptureTab }).captureTab
@@ -287,9 +524,35 @@ export async function sendCommand(tabId: number, method: string, params: JsonObj
     case "Storage.clearCookies":
     case "Browser.setDownloadBehavior":
     case "Browser.resetPermissions":
-    case "Input.dispatchMouseEvent":
-    case "Input.dispatchKeyEvent":
+    case "Input.dispatchMouseEvent": {
+      const type = typeof params?.type === "string" ? params.type : "mousePressed"
+      // One press is a whole click: the injected sequence sends pointer, mouse and click together.
+      if (type !== "mousePressed" && type !== "mouseReleased" && type !== "mouseMoved")
+        return { dispatched: false }
+      if (type === "mouseReleased" || type === "mouseMoved") return { dispatched: false }
+      const x = typeof params?.x === "number" ? params.x : undefined
+      const y = typeof params?.y === "number" ? params.y : undefined
+      return pageClick(tabId, { ...(x === undefined ? {} : { x }), ...(y === undefined ? {} : { y }) })
+    }
+    case "Input.dispatchKeyEvent": {
+      const type = typeof params?.type === "string" ? params.type : "keyDown"
+      const text = typeof params?.text === "string" ? params.text : undefined
+      if (type === "char" || (text !== undefined && text.length > 0)) return pageInsertText(tabId, text ?? "")
+      if (type === "keyUp") return { dispatched: false }
+      const key = typeof params?.key === "string" ? params.key : undefined
+      if (key === undefined) return { dispatched: false }
+      const mods = Number(params?.modifiers ?? 0)
+      const combo = [
+        (mods & 2) !== 0 ? "Ctrl" : "",
+        (mods & 4) !== 0 ? "Alt" : "",
+        (mods & 8) !== 0 ? "Shift" : "",
+        (mods & 1) !== 0 ? "Meta" : "",
+        key,
+      ].filter((part) => part.length > 0)
+      return pagePress(tabId, combo.join("+"))
+    }
     case "Input.insertText":
+      return pageInsertText(tabId, typeof params?.text === "string" ? params.text : "")
     case "Page.removeScriptToEvaluateOnNewDocument":
       return {}
     case "Target.getTargetInfo":

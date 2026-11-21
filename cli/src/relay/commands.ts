@@ -33,7 +33,15 @@ export function createExtensionCommands(options: {
     const tabId = getNumber(command.params, "tabId")
     if (tabId !== undefined) {
       const owner = browsers.browserTab(tabId)
-      if (!owner) return Effect.fail(new Error("browse extension is not connected"))
+      // A tab id nobody owns is a different answer from having no browser at all: say which it is.
+      if (!owner)
+        return Effect.fail(
+          new Error(
+            browsers.list().some((candidate) => candidate.rpc.connected)
+              ? `Unknown tab: ${tabId}. Use a tab id from status or a session's targets, or omit it to use the active tab.`
+              : "browse extension is not connected",
+          ),
+        )
       return sendToBrowser(owner.link, { ...command, params: { ...command.params, tabId: owner.tabId } }).pipe(
         Effect.tapError((error) => Effect.sync(() => {
           if (isMissingTabError(error)) options.onTabGone?.(tabId, getString(command.params, "method") ?? command.method)

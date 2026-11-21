@@ -138,6 +138,136 @@ const pageType = Command.make(
   }),
 ).pipe(Command.withDescription("Enter text in a tab through the Firefox driver"))
 
+const pageClick = Command.make(
+  "click",
+  {
+    tab: tabFlag,
+    x: Flag.Int("x").pipe(
+      Flag.optional,
+      Flag.withDescription("Viewport x of the point to click"),
+    ),
+    y: Flag.Int("y").pipe(
+      Flag.optional,
+      Flag.withDescription("Viewport y of the point to click"),
+    ),
+    selector: Flag.String("selector").pipe(
+      Flag.optional,
+      Flag.withDescription("CSS selector to click instead of a point"),
+    ),
+    text: Flag.String("text").pipe(
+      Flag.optional,
+      Flag.withDescription("Accessible name or visible text of the button to click"),
+    ),
+    json: jsonFlag,
+  },
+  Effect.fn("Cli.pageClick")(function* ({ tab, x, y, selector, text, json }) {
+    const relay = yield* RelayClient.Service
+    yield* ensureCliRelayAndExtension()
+    const tabId = Option.getOrUndefined(tab)
+    const px: number | undefined = Option.getOrUndefined(x)
+    const py: number | undefined = Option.getOrUndefined(y)
+    const css = Option.getOrUndefined(selector)
+    const label = Option.getOrUndefined(text)
+    if (px === undefined && py === undefined && css === undefined && label === undefined)
+      return yield* Effect.fail(new Error("Pass --x and --y, --selector, or --text"))
+    const result = yield* relay.pageDrive({
+      action: "click",
+      ...(tabId === undefined ? {} : { tabId }),
+      ...(px === undefined ? {} : { x: px }),
+      ...(py === undefined ? {} : { y: py }),
+      ...(css === undefined ? {} : { selector: css }),
+      ...(label === undefined ? {} : { text: label }),
+    })
+    if (json) return yield* emitJson(result)
+    yield* Console.log(JSON.stringify(result.result ?? result, null, 2))
+  }),
+).pipe(
+  Command.withDescription(
+    "Click an element in a tab by point, selector or label, without touching the user's pointer or focus",
+  ),
+)
+
+const pagePress = Command.make(
+  "press",
+  {
+    keys: Argument.String("keys"),
+    tab: tabFlag,
+    json: jsonFlag,
+  },
+  Effect.fn("Cli.pagePress")(function* ({ keys, tab, json }) {
+    const relay = yield* RelayClient.Service
+    yield* ensureCliRelayAndExtension()
+    const tabId = Option.getOrUndefined(tab)
+    const result = yield* relay.pageDrive({
+      action: "press",
+      ...(tabId === undefined ? {} : { tabId }),
+      keys,
+    })
+    if (json) return yield* emitJson(result)
+    yield* Console.log(JSON.stringify(result.result ?? result, null, 2))
+  }),
+).pipe(Command.withDescription("Press a key or chord (Enter, Escape, Ctrl+M, Shift+ArrowDown) in a tab"))
+
+const pageSnapshot = Command.make(
+  "snapshot",
+  {
+    tab: tabFlag,
+    limit: Flag.Int("limit").pipe(
+      Flag.optional,
+      Flag.withDescription("How many elements to list (default 120)"),
+    ),
+    json: jsonFlag,
+  },
+  Effect.fn("Cli.pageSnapshot")(function* ({ tab, limit, json }) {
+    const relay = yield* RelayClient.Service
+    yield* ensureCliRelayAndExtension()
+    const tabId = Option.getOrUndefined(tab)
+    const max: number | undefined = Option.getOrUndefined(limit)
+    const result = yield* relay.pageDrive({
+      action: "snapshot",
+      ...(tabId === undefined ? {} : { tabId }),
+      ...(max === undefined ? {} : { limit: max }),
+    })
+    if (json) return yield* emitJson(result)
+    const snapshot = (result.result ?? {}) as {
+      url?: string
+      title?: string
+      viewport?: { width: number; height: number }
+      shown?: number
+      elements?: {
+        role?: string
+        tag: string
+        name: string
+        x: number
+        y: number
+        w: number
+        h: number
+        disabled?: boolean
+        editable?: boolean
+        input?: string
+      }[]
+    }
+    yield* Console.log(`${snapshot.title ?? ""}\n${snapshot.url ?? ""}`)
+    yield* Console.log(
+      `viewport ${snapshot.viewport?.width ?? "?"}x${snapshot.viewport?.height ?? "?"}, ${snapshot.shown ?? 0} elements\n`,
+    )
+    for (const element of snapshot.elements ?? []) {
+      const kind = (element.role ?? element.tag).padEnd(10)
+      const position = `${String(element.x).padStart(4)},${String(element.y).padStart(4)}  ${element.w}x${element.h}`
+      const flags = [
+        element.disabled ? "disabled" : "",
+        element.editable ? "editable" : "",
+        element.input ? `input=${element.input}` : "",
+      ]
+        .filter((flag) => flag.length > 0)
+        .join(" ")
+      yield* Console.log(`${kind} ${position.padEnd(16)} ${element.name}${flags ? ` (${flags})` : ""}`)
+    }
+  }),
+).pipe(
+  Command.withDescription("List the page's buttons, links and fields with labels and positions, without a screenshot"),
+)
+
 const pageScreenshot = Command.make(
   "screenshot",
   {
@@ -165,7 +295,17 @@ const pageScreenshot = Command.make(
 
 const page = Command.make("page").pipe(
   Command.withDescription("Drive a page natively through the extension (the Firefox driver)"),
-  Command.withSubcommands([pageGoto, pageRead, pageEval, pageType, pageFocus, pageScreenshot]),
+  Command.withSubcommands([
+    pageGoto,
+    pageRead,
+    pageEval,
+    pageType,
+    pageClick,
+    pagePress,
+    pageSnapshot,
+    pageFocus,
+    pageScreenshot,
+  ]),
 )
 
 registerCliCommand(210, () => page)

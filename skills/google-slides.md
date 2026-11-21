@@ -10,14 +10,15 @@ A practical guide for agents that need to build, edit or verify a presentation i
 ## TL;DR
 
 1. Open `https://slides.new` for a new deck, or `/presentation/d/<id>/edit` for an existing one.
-2. Type like a person: click a placeholder once (`Click to add title`) and type; the prompt text is replaced. Enter in a body placeholder starts a new bullet.
-3. `Ctrl+M` adds a slide in the current layout, `Ctrl+D` duplicates, `Ctrl+↑/↓` (or `←/→`) reorders, `PgUp`/`PgDn` navigate, `Home`/`End` jump to the ends.
-4. To make it look good: apply a theme **before** typing (`Alt+/` → `change theme`), and pre-resize any image to ~720 px wide before inserting it, because Slides inserts pictures at pixel size.
-5. `page read` **does** return slide text, but with the spaces stripped (`GlobalWarming:TheEvidenceAshortdeckbuiltbyanagent`). Use it to confirm content exists, never as the source of truth.
-6. Exact text comes from either the deck's **HTML view** (`/presentation/u/0/d/<id>/htmlpresent`), which lists every slide with slide numbers, bullets and speaker notes, or from **copy-back**: double-click a text box, `Ctrl+A`, `Ctrl+C`, read the clipboard.
-7. Speaker notes are typed by clicking `Click to add speaker notes` at the bottom, and they show up in both the HTML view and `page read`.
-8. Never use `Ctrl+W` to "close" anything: in the browser it closes the tab, and an agent tab that held the editor is gone. `Escape` is the dismiss key.
-9. The Alt+/ command palette works in Slides exactly as in Docs; it is the reliable way to reach every command (see [Command palette](#command-palette)).
+2. Type like a person: click a placeholder once (`Click to add title`) and type **with real keystrokes** — do not paste. The prompt text is replaced, Enter in a body placeholder starts a new bullet, and the deck ends up with ordinary typed text runs that later edits, spell check and the HTML view all handle normally. Pasting is for bulk plain text a human explicitly asked to move, never the default for writing a deck.
+3. Where a button or field needs finding, read the DOM first (`page read --html`, or `page eval` returning `aria-label`s) instead of taking a screenshot; the editor chrome is real DOM. Only the slide canvas itself is not.
+4. `Ctrl+M` adds a slide in the current layout, `Ctrl+D` duplicates, `Ctrl+↑/↓` (or `←/→`) reorders, `PgUp`/`PgDn` navigate, `Home`/`End` jump to the ends.
+5. To make it look good: apply a theme **before** typing (`Alt+/` → `change theme`), and pre-resize any image to ~720 px wide before inserting it, because Slides inserts pictures at pixel size.
+6. `page read` **does** return slide text, but with the spaces stripped (`GlobalWarming:TheEvidenceAshortdeckbuiltbyanagent`). Use it to confirm content exists, never as the source of truth.
+7. Exact text comes from either the deck's **HTML view** (`/presentation/u/0/d/<id>/htmlpresent`), which lists every slide with slide numbers, bullets and speaker notes, or from **copy-back**: double-click a text box, `Ctrl+A`, `Ctrl+C`, read the clipboard.
+8. Speaker notes are typed by clicking `Click to add speaker notes` at the bottom, and they show up in both the HTML view and `page read`.
+9. Never use `Ctrl+W` to "close" anything: in the browser it closes the tab, and an agent tab that held the editor is gone. `Escape` is the dismiss key.
+10. The Alt+/ command palette works in Slides exactly as in Docs; it is the reliable way to reach every command (see [Command palette](#command-palette)).
 
 ## Reading a deck
 
@@ -63,6 +64,10 @@ Say: the trend is measured, not forecast.
 
 The obvious guess `.../presentation/d/<id>/htmlview` returns **Page Not Found**; use the generated `htmlpresent` URL.
 
+### The snapshot: finding the editor's buttons without a screenshot
+
+`page snapshot [--limit N] [--json]` — the MCP tool `page_snapshot` does the same — lists the actionable elements as `role  x,y  wxh  name` — the toolbar, menus, film strip and open dialogs, by accessible name. Those names are what `page click --text` matches, so finding and pressing a button is snapshot → name → click, with no screenshot. The slide canvas itself contributes nothing to the snapshot (no DOM nodes per shape), so deck *text* still comes from the HTML view or copy-back.
+
 ### Copy-back for one text box
 
 ```
@@ -76,6 +81,10 @@ Verified: it returns the three bullets with spaces intact, exactly as typed. Use
 Opening `/presentation/d/<id>/present` in the current tab renders the deck full-size (URL gains `#slide=id.p`). `page read` there shows only the slide number (`1`), so verification is a screenshot. `→`/`←` (and `PgDn`/`PgUp`) advance and go back; the slide number appears bottom-right once [slide numbers](#slide-numbers) are enabled. The toolbar **Slideshow** button at the top right did not open a window or change the URL in this profile — treat that as a possible popup block and prefer the `/present` URL.
 
 ## Building a deck by typing
+
+Focus-free input first: `page click --text "<label>"` reaches the editor's own toolbar buttons, menus and side sheets by accessibility label without the window being focused, and `page press` delivers chords to the page. What neither can do is type prose into the canvas — that still needs real keystrokes with the window focused (see the same finding in `google-docs.md`). So drive structure and chrome focus-free, and leave typing for a moment when the user has the window in front.
+
+Text goes in **by typing**, keystroke by keystroke, exactly as a person would: click the box, type the words. Walls of `page type`-style insertions or clipboard pastes make text the deck's spell checker and later edits treat differently, and they hide whether the box was actually focused. Type the title, type the bullets, type the notes.
 
 1. `https://slides.new` creates "Untitled presentation" and may show a *"Hello, you. Let's start creating"* panel (Slides Beta, Images, Infographics, Templates, Import, Blank slide). Close it with the `X` at the top right of the panel.
 2. Click the title placeholder once and type. The box shows selection handles; typing replaces `Click to add title`. Escape leaves the box.

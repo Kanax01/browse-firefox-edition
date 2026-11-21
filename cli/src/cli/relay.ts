@@ -51,9 +51,19 @@ const relayRestart = Command.make(
   }),
 ).pipe(Command.withDescription("Explicitly drain and restart the managed relay using this installation"))
 
+const relayReloadExtension = Command.make(
+  "reload-extension",
+  {},
+  Effect.fn("Cli.relayReloadExtension")(function* () {
+    const relay = yield* RelayClient.Service
+    yield* relay.extensionReload()
+    yield* Console.log("Asked the connected browser to reload the extension; reconnect takes a few seconds.")
+  }),
+).pipe(Command.withDescription("Reload the connected extension so it picks up a freshly built extension folder"))
+
 const relay = Command.make("relay").pipe(
   Command.withDescription("Manage the local relay lifecycle"),
-  Command.withSubcommands([relayRestart]),
+  Command.withSubcommands([relayRestart, relayReloadExtension]),
 )
 
 registerCliCommand(100, () => serve)
